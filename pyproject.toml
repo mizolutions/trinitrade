@@ -1,0 +1,175 @@
+[project]
+name = "trading-system"
+version = "0.1.0"
+description = "Multi-asset algorithmic trading system - Stocks & Crypto"
+requires-python = ">=3.12"
+dependencies = [
+    # === Core Framework ===
+    "fastapi~=0.136.1",  # DEP-1: pinned to current LIVE-grade version
+    "uvicorn[standard]>=0.32.0",
+    "pydantic~=2.13.0",  # DEP-1: pinned
+    "pydantic-settings>=2.6.0,<3.0.0",
+    
+    # === Database ===
+    "sqlalchemy[asyncio]~=2.0.49",  # DEP-1: pinned
+    "asyncpg>=0.30.0,<1.0.0",           # Async PostgreSQL driver
+    "alembic>=1.14.0,<2.0.0",           # Database migrations
+    
+    # === Cache & Events ===
+    # COST-4E (issue #164): Redis is OPTIONAL. When ``REDIS_URL`` is empty
+    # the app falls back to in-process primitives (``cachetools.TTLCache``,
+    # ``slowapi`` ``memory://`` storage, ``asyncio.Lock``). The redis client
+    # is kept installed so re-enabling Redis for multi-replica prod is just
+    # an env var flip + ``cdk deploy TradingCache`` — no code change.
+    # See ``docs/runbook/redis-reenable.md`` for the re-enable procedure.
+    "redis[hiredis]>=5.2.0",     # Redis with C parser for speed
+    "cachetools>=5.5.0",         # In-process TTL cache (Redis-less fallback)
+    
+    # === Broker APIs ===
+    "alpaca-py~=0.43.3",  # DEP-1: pinned to LIVE-validated version         # Alpaca official SDK (stocks + crypto)
+    "pytz>=2024.1",              # Timezone support (required by alpaca-py)
+    "ccxt>=4.4.0",               # Multi-exchange crypto abstraction
+    
+    # === Trading & Analysis ===
+    # SEC-DEP-3 (#25): the numpy/numba/llvmlite chain is locked in place by a
+    # transitive pin in "pandas-ta" (the 0.4.71b0 release of the alexgolec
+    # fork pins "numba==0.61.2" exactly). "numba 0.61.2" in turn pins
+    # "numpy<2.3" and "llvmlite<0.45". Until pandas-ta cuts a release
+    # that relaxes these pins (or we migrate to an alternative TA library —
+    # see issue #25), do NOT bump any of the four together by hand.
+    "pandas>=2.2.0",
+    "numpy>=2.1.0,<2.3",   # SEC-DEP-3: <2.3 required by numba 0.61.2
+    "pandas-ta>=0.3.14b1",       # 150+ technical indicators
+    "Backtesting>=0.3.3",        # Backtesting framework
+    
+    # === Task Scheduling ===
+    "apscheduler>=3.10.4",       # In-process job scheduler
+    "tzlocal>=3.0",              # CI-9: apscheduler's runtime tz backend — declared
+                                 # explicitly so it installs even on CI runner images
+                                 # that pre-bake apscheduler (pip then sees it satisfied
+                                 # and skips its transitive deps → ModuleNotFoundError).
+    
+    # === HTTP Client ===
+    "httpx>=0.28.0",             # Async HTTP client
+    
+    # === Notifications ===
+    "python-telegram-bot>=21.0", # Telegram alerts
+    
+    # === Config ===
+    "pyyaml>=6.0",               # YAML config parsing
+
+    # === Observability ===
+    "structlog>=24.4.0",         # Structured JSON logging
+    
+    # === Security ===
+    # SEC-DEP-2: python-jose AND passlib[bcrypt] removed — both were declared
+    # but never imported in src/. If JWT support is added later, prefer PyJWT
+    # (active maintenance) over python-jose. If password hashing is needed,
+    # prefer the bcrypt package directly (passlib upstream is unmaintained
+    # since 2020 and pulls in deprecated `crypt` stdlib on Python 3.13+).
+    "slowapi>=0.1.9",                    # Rate limiting for FastAPI
+    
+    # === AWS ===
+    "boto3>=1.35.0",             # AWS SDK
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "pytest-cov>=7.1.0",
+    "pytest-randomly>=4.1.0",  # Catch order-dependent test flakes
+    "pytest-timeout>=2.3.0",   # Abort + dump thread stacks on hang (CI flake diag)
+    "hypothesis>=6.100.0",       # Property-based testing (RISK-PROP-1)
+    "ruff>=0.8.0",               # Linter + formatter (replaces black+isort+flake8)
+    "mypy>=1.13.0",
+    "pre-commit>=4.0.0",
+    "httpx>=0.28.0",             # For TestClient
+    "faker>=33.0.0",             # Test data generation
+    "factory-boy>=3.3.0",        # Test factories
+    "aiosqlite>=0.20.0",         # Async SQLite for DB integration tests
+]
+
+infra = [
+    # SEC-DEP-3 (#25): "aws-cdk-lib" pulls in "jsii" which transitively
+    # exact-pins "typeguard==2.13.3" and bound-pins "attrs<26" /
+    # "cattrs<25.4". These three CANNOT be bumped from this side; track
+    # https://github.com/aws/jsii/releases for a pin relaxation.
+    #
+    # BOOT-7 (#270): lower bound 2.220.0 because earlier releases lack
+    # `PostgresEngineVersion.VER_17` (needed by DatabaseStack). Upper
+    # bound <2.254.0 because 2.254+ ships a jsii runtime that breaks
+    # `npm ci` on Node 20 (CDK rebootstrap from bastion).
+    "aws-cdk-lib>=2.220.0,<2.254.0",
+    "constructs>=10.4.0",
+]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "W", "UP", "S", "B", "A", "C4", "PT"]
+ignore = ["S101", "S104"]  # Allow assert in tests; S104 necessary for Docker dev binding
+
+[tool.ruff.lint.per-file-ignores]
+# CDK stacks: secret_name= is a name, not a password (S105/S106). /tmp paths are
+# the only writable Fargate location for tmpfs mounts (S108). E402 covers the
+# deferred `import os as _os` idiom used after the CDK app/env preamble in
+# infra/app.py. E501 covers long inline-comment annotations on CDK kwargs
+# (dashboards/cost notes) where breaking the line obscures the kwarg.
+"infra/**" = ["S105", "S106", "S108", "E402", "E501"]
+# Tests: SEC-105 triage. The Sxxx hits in tests/ are all benign:
+#   S106/S107: hardcoded "secret" / "secret_key" passed to mocked broker
+#              constructors -- never a real credential.
+#   S108     : /tmp/x test fixture paths (no real fs side-effect).
+#   S110     : try/except/pass used for limiter/teardown housekeeping that
+#              must never break the test under exception.
+#   S603/S607: subprocess.run with partial paths (`aws`, `cdk-env`, …) is
+#              intentional in test harness — the tests verify the wrapper
+#              behaviour, not the absolute binary path.
+#   E702     : `t1.start(); t2.start()` one-liners are a deliberate
+#              concurrency idiom in test_risk_manager_concurrency.py to
+#              fire both threads with minimal scheduling gap.
+#   B023     : loop-variable capture inside thread targets is fine when
+#              the loop iteration runs the threads to completion before
+#              the next iteration (barrier-based fixtures).
+# A002/E741: OHLCV helpers shadow `open`/use `l` because those are the
+#            domain abbreviations (open-high-low-close-volume).
+"tests/**" = ["S106", "S107", "S108", "S110", "S603", "S607", "E702", "B023", "A002", "E741"]
+# capture_metrics.py: long aws-cli arg strings + long printf headers; no
+# value in re-wrapping them — they are dense data rows.
+"tests/load/capture_metrics.py" = ["E501"]
+# test_sns_notifier_handler.py:143 keeps the SNS event payload literal
+# on one line to mirror the AWS docs example verbatim.
+"tests/unit/test_sns_notifier_handler.py" = ["E501"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+# QA-102: --cov-fail-under=85 is only enforced when --cov is also passed
+# (e.g. via `make test-cov` or CI). Local `pytest tests/unit/foo.py` runs
+# without coverage and stays unaffected. Baseline observed 89%; 85 keeps a
+# 4-point cushion for legitimate coverage dips without tolerating regressions.
+#
+# QA-HANG-DIAG (#472/#474/#475/#476 flake): --timeout=120 aborts any test that
+# hangs >120s instead of letting CI wait until the GHA job is killed (~6h).
+# --timeout-method=thread is required for asyncio tests (signal-based timeout
+# only interrupts the main thread and does not unwind asyncio.wait_for). When
+# it fires, pytest-timeout dumps the stack trace of every thread, which is
+# enough to identify the hung test on the next flake. Local dev runs are
+# unaffected: 120s >> any healthy test in the suite (slowest is ~5s).
+addopts = "-v --tb=short --cov-fail-under=85 --timeout=120 --timeout-method=thread"
+# QA-101: declare custom markers referenced by docs/runbook/validation-prompts.md
+# (§11 gate uses `-m 'not stress and not slow'`). Undeclared markers emit
+# PytestUnknownMarkWarning and the gate filter silently no-ops.
+markers = [
+    "stress: long-running stress/load tests; excluded by default in §11 gate",
+    "slow: tests >5s; excluded by default in §11 gate",
+    "property: property-based tests using hypothesis",
+]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
