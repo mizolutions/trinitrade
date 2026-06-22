@@ -209,6 +209,28 @@ flowchart LR
 
 ---
 
+## Evidence (sanitized)
+
+**Cost-aware by design.** A dedicated Cost Explorer dashboard tracks spend, forecast, and budget. The dominant
+line item is **CI (CodeBuild)**, not runtime — proof that the off-hours auto-stop (Fargate Spot + EventBridge
+Scheduler) keeps ECS/RDS spend low when the market is closed.
+
+![AWS cost dashboard — MTD spend, end-of-month forecast, and spend-by-service breakdown](assets/04-aws-cost.jpg)
+
+<details>
+<summary>More dashboards (Grafana, sanitized)</summary>
+
+| | |
+|---|---|
+| ![Dashboards list](assets/01-dashboards-list.jpg) | ![Incident overview](assets/02-incident-overview.jpg) |
+| ![SLOs](assets/03-slo.jpg) | ![Compute](assets/05-infra-compute.jpg) |
+| ![Data tier](assets/06-infra-data.jpg) | ![Network](assets/07-infra-network.jpg) |
+| ![Health checks](assets/09-healthchecks.jpg) | ![Market data](assets/10-market-data.jpg) |
+
+</details>
+
+---
+
 ## 🎯 The honest result: I proved there was no edge — and stopped
 
 ```mermaid
