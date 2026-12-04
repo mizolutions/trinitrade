@@ -1,12 +1,12 @@
 # Trinitrade
 
 > **A production-grade algorithmic-trading platform, operated as a reliability problem.**
-> Built and run end-to-end by a single engineer — from market-data ingestion to live order execution with real
-> capital — on AWS, fully Infrastructure-as-Code.
+> Built and run end-to-end by a single engineer — from market-data ingestion to order submission against a live,
+> real-money brokerage account — on AWS, fully Infrastructure-as-Code.
 >
 > 📄 **Full case study:** [mizolutions.com/trinitrade](https://mizolutions.com/trinitrade)
 
-`Cloud (AWS)` · `ECS Fargate` · `RDS / TimescaleDB` · `AWS CDK` · `GitHub Actions + OIDC + CodeBuild` · `Grafana` · `CloudWatch` · `Python 3.12 / FastAPI` · `Alpaca API`
+`Cloud (AWS)` · `ECS Fargate` · `RDS PostgreSQL` · `AWS CDK` · `GitHub Actions + OIDC + CodeBuild` · `Grafana` · `CloudWatch` · `Python 3.12 / FastAPI` · `Alpaca API`
 
 ---
 
@@ -23,6 +23,9 @@ headline** (see [§ The honest result](#-the-honest-result-i-proved-there-was-no
 
 > This repository is a **curated, sanitized** snapshot for portfolio purposes. It contains no credentials, account
 > IDs, or balances.
+>
+> **Known defects.** A post-closure audit found eight latent defects in the money path; five are visible in the
+> files published here. They are listed, unfixed, in [§ Known defects](#known-defects-post-closure-audit).
 
 ---
 
@@ -38,7 +41,7 @@ flowchart TB
             ALB["Application Load Balancer"]
             subgraph PRIV["Private subnets"]
                 ECS["ECS Fargate task<br/>FastAPI app · single replica"]
-                RDS["RDS PostgreSQL<br/>+ TimescaleDB"]
+                RDS["RDS PostgreSQL"]
             end
         end
         CW["CloudWatch<br/>metrics · logs · alarms"]
@@ -105,7 +108,7 @@ cannot deploy.
 </details>
 
 <details>
-<summary><b>Why TimescaleDB — hypertable + continuous aggregate (SQL)</b></summary>
+<summary><b>Designed for TimescaleDB, ran on plain PostgreSQL — hypertable + continuous aggregate (SQL)</b></summary>
 
 ```sql
 SELECT create_hypertable('market_data', 'time',
@@ -117,8 +120,14 @@ SELECT time_bucket('5 minutes', time) AS time, symbol_id,
        LAST(close, time) AS close, SUM(volume) AS volume
 FROM market_data GROUP BY 1, symbol_id;                                  -- pre-computed OHLCV bars
 ```
-Range queries over time + aggregations = relational, not key-value (so not DynamoDB); hypertables + continuous
-aggregates keep it fast as the dataset grows, with no manual sharding (which plain RDS would force).
+Range queries over time + aggregations = relational, not key-value (so not DynamoDB). The schema was designed for
+TimescaleDB: hypertables + continuous aggregates would keep it fast as the dataset grows, with no manual sharding.
+
+**What production actually ran: plain PostgreSQL.** RDS does not ship the TimescaleDB extension, so the migration
+checks for it and skips the hypertable, continuous-aggregate and compression setup when it is missing
+(`_has_timescaledb` in `alembic/versions/4ddf9d8d41ca_setup_timescaledb_hypertable_and_.py`). TimescaleDB ran only
+in local development and CI. Production stored bars for a handful of symbols, so plain tables were enough; the
+design above was never exercised in production.
 </details>
 
 <details>
@@ -163,6 +172,9 @@ CRON_START = "cron(30 3 ? * MON-FRI *)"    # 03:30 ET → scale to 1 + start RDS
 ```
 The market is closed nights/weekends, so the system scales to zero and stops the database off-hours — ≈$0 when
 off — with a kill-switch, because automation that turns things off needs a manual override.
+
+This shutdown is also behind defect D1 in [§ Known defects](#known-defects-post-closure-audit): on its way down
+the app cancelled every open order, including entry orders queued for the next open.
 </details>
 
 ---
@@ -186,6 +198,9 @@ sequenceDiagram
     O->>P: update position + P&L
     O->>Au: append hash-linked log row
 ```
+
+This is the designed path. Live, it was exercised only as far as `POST /orders`: no order was ever filled (see
+[§ Known defects](#known-defects-post-closure-audit)).
 
 ---
 
@@ -260,13 +275,49 @@ capstone decision and **stopped**, rather than curve-fitting a loser into a fals
 
 ---
 
+## Known defects (post-closure audit)
+
+Five months after the project closed, I re-read the money path end to end (signal → risk → order → fill → exit)
+in the full private codebase. The files cited below are published here byte for byte. That codebase passes its
+gates (lint, type-check ratchet, 1,672 tests). The read-through still found **eight latent defects** that neither
+the tests nor live operation had exposed. They are documented and **not fixed**: the system is retired and will
+not run again.
+
+**Why nothing surfaced live.** In 14 live sessions the broker never accepted an order. The one organic signal
+produced an order below the broker's $1 minimum, which was rejected. No order was ever filled live; fills happened
+only in paper trading. Almost every defect below lives after the point "order accepted".
+
+| # | Defect | Evidence | Where, in this repo |
+|---|---|---|---|
+| D1 | The nightly auto-stop shuts the app down, and on shutdown the app cancels every open order. Strategies fired after the close, so their day orders waited for the next open and could not survive the night. | Reading | `src/main.py:518`, `infra/stacks/scheduler_stack.py:71`, `src/risk/risk_manager.py:456` |
+| D2 | Backtest and live run different implementations of each strategy: entry rule, filters, exits, sizing and fill timing all differ. Backtest results do not describe what ran live. | Reading | Live half only: `src/strategies/engine.py:590` |
+| D3 | The SMA strategy evaluates without refreshing its bars. Nothing ingests daily bars periodically, and the fallback download triggers when bars are missing, not when they are stale. | Probe | `src/strategies/runner.py:870`, `src/main.py:783` |
+| D4 | Fractional positions get no broker-side stop: the entry is downgraded to a simple order and the stop reconciler skips fractional quantities. | Reading | Not published |
+| D5 | Fill slippage is never persisted: the code mutates a JSONB column in place, which SQLAlchemy does not track. The unit test covers the one case that works. | Probe | `src/strategies/runner.py:1353`, `src/common/database.py:310` |
+| D6 | Realtime 1-minute bars would be stored as daily bars (default `timeframe`). Latent: the stream needs Redis, which was off in production. | Reading | `src/market_data/service.py:424` and `:311` |
+| D7 | Risk state (peak equity, daily P&L, circuit breaker) lives in memory and is lost on the daily restart, so the drawdown limit only measured falls within one session. | Reading | `src/main.py:261`, `src/risk/risk_manager.py:621` |
+| D8 | The in-process trailing stop never arms: the high-water mark is only written inside a comparison against its own default. The tests seed it by hand. | Probe | Not published |
+
+D4 and D8 combine: with the small capital deployed, every position would have been fractional, so it would have
+had no stop-loss at the broker or in the process — only a time exit, a profit target or an opposite signal.
+
+**What this changes.** It limits what the live run proved: the trading path was exercised up to order submission,
+never through a fill, and the backtests of the strategies that ran live measured adapters that differ from the
+live code. The audit read the money path only; it did not review the infrastructure, observability or research
+sections, apart from the database correction above.
+
+*Probe* = reproduced against the real code. *Reading* = deduced from the code, with no broker or infrastructure
+left to check against.
+
+---
+
 ## Repository layout (curated)
 
 ```
 infra/stacks/     AWS CDK stacks (19 in production)
 src/              FastAPI app: strategies, risk, orders, positions, audit, market_data
 docker/           multi-stage, non-root container
-alembic/          DB migrations (incl. TimescaleDB hypertable setup)
+alembic/          DB migrations (incl. TimescaleDB hypertable setup, skipped where the extension is missing)
 docs/             architecture decision records (ADRs) + diagrams
 ```
 

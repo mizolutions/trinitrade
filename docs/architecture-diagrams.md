@@ -18,7 +18,7 @@ flowchart TB
             ALB["Application Load Balancer"]
             subgraph PRIV["Private subnets"]
                 ECS["ECS Fargate task<br/>FastAPI app · single replica"]
-                RDS["RDS PostgreSQL<br/>+ TimescaleDB"]
+                RDS["RDS PostgreSQL"]
             end
         end
         CW["CloudWatch<br/>metrics · logs · alarms"]
@@ -144,7 +144,7 @@ flowchart TD
 | **B2** | **Cost-auto-stop scheduler** | `infra/stacks/scheduler_stack.py` | The #1 cost lever, declaratively | — |
 | **B3** | **Keyless CI deploy** (OIDC) | `.github/workflows/deploy-on-push.yml` | No static AWS keys in CI | account id, repo OIDC sub |
 | **B4** | **Dockerfile** (multi-stage, non-root, healthcheck) | `docker/Dockerfile` | Secure, slim container hygiene | — |
-| **B5** | **TimescaleDB hypertable + continuous aggregate** | `scripts/init_db.sql` / migration | Why TimescaleDB over plain RDS | — |
+| **B5** | **TimescaleDB hypertable + continuous aggregate** | `scripts/init_db.sql` / migration | Schema designed for TimescaleDB; production RDS ran plain PostgreSQL (the migration skips the setup) | — |
 | **B6** | **Split health probe with timeout** | `src/api/health*.py` | Probes never hang (1s cap per dep) | — |
 | **B7** | **Audit advisory lock** | `src/audit/*.py` | Serialized hash-chain (concurrency fix) | — |
 | **B8** | **Data integrity guard** (−50%/day flag) | research evaluator / ingestion | Bad data ≠ confident-but-wrong results | — |
